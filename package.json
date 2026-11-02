@@ -16,6 +16,7 @@
     "audio-smoke": "node scripts/audio-smoke.mjs",
     "vision:walk": "node scripts/vision-walk.mjs",
     "smoke:check": "node scripts/smoke-check.mjs",
+    "test:canvas-shaders": "node --experimental-strip-types --test scripts/canvas-shader-test.mjs",
     "dev:directory": "pnpm --filter directory dev",
     "dev:pdf-tool": "pnpm --filter pdf-tool dev",
     "dev:canvas": "pnpm --filter canvas dev",
