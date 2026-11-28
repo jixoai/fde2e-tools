@@ -194,4 +194,4 @@ node scripts/smoke-check.mjs    # 参数契约冒烟 + 办公三站真文件反�
 
 ## License
 
-[Apache-2.0](./LICENSE) © 昭智羽名(厦门)科技有限公司
+[Apache-2.0](./LICENSE) © 词元科基座（漳浦县）科技有限公司
