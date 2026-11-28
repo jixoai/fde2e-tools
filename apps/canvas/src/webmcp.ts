@@ -14,7 +14,7 @@ import { downloadBlob, safeFilename } from "@fde2e-tools/shared/download";
 import { renderCanvas, svgToPng, type RenderResult } from "./render";
 import { inspectCanvas, inspectToText } from "./inspect";
 import { fontGlyphs, fontInfo, textToSvg } from "./font-client";
-import { assetSummary, getAsset, importAsset, listAssets, registerGeneratedAsset, type AssetType } from "./assets";
+import { assetSummary, getAsset, importAssetDetailed, listAssets, registerGeneratedAsset, type AssetType } from "./assets";
 import { getRecipe, listRecipes, STYLES } from "./recipes";
 import { BUILTIN_FONTS, assertRecipeSupported, paginate, recipeSummary } from "@fde2e-tools/canvas-assets";
 import { listFontCatalog } from "./font-catalog";
@@ -451,6 +451,10 @@ function buildTools(): WebMCPToolDef[] {
         try {
           const result = current(typeof input.renderId === "string" ? input.renderId : undefined);
           const scale = typeof input.scale === "number" ? input.scale : 1;
+          const totalPixels = result.spec.width * result.spec.height * scale * scale;
+          if (!Number.isFinite(totalPixels) || totalPixels > 60_000_000) {
+            return err(`导出总像素 ${Math.round(totalPixels)} 超过 6000 万上限（降低 scale 或画布尺寸）`);
+          }
           const png = await svgToPng(result.svg, result.spec, {
             scale,
             background: typeof input.background === "string" ? input.background : undefined,
@@ -597,8 +601,8 @@ function buildTools(): WebMCPToolDef[] {
       name: "import_asset",
       title: "导入素材",
       description:
-        "导入外部图片/SVG/字体：校验 https/私网/CORS/MIME；图片按 maxWidth/maxHeight 压缩；SVG 清洗脚本/事件/外部 url()；字体只解析不转存。" +
-        "返回 assetId 与摘要；spec 里用 img.src=\"asset:<id>\" 引用。",
+        "导入外部图片/SVG/字体：校验 https/私网/CORS/MIME；图片按 maxWidth/maxHeight/targetBytes 缩放压缩（PNG/WebP/JPEG），SVG 清洗脚本/事件/外部 url() 并回 warnings；字体只解析不转存。" +
+        "返回 assetId/summary/bytes/warnings；spec 里用 img.src=\"asset:<id>\" 引用。",
       inputSchema: {
         type: "object",
         properties: {
@@ -607,6 +611,7 @@ function buildTools(): WebMCPToolDef[] {
           name: { type: "string", description: "可选显示名" },
           maxWidth: { type: "number", description: "图片最大宽（缺省 1600）" },
           maxHeight: { type: "number", description: "图片最大高（缺省 1600）" },
+          targetBytes: { type: "number", description: "目标字节上限（可选；图片循环降质/缩放，SVG/字体不转码只 warning）" },
           source: { type: "string", description: "可选出处（只记录，不校验）" },
           license: { type: "string", description: "可选许可（只记录，不拦截）" },
           author: { type: "string", description: "可选作者（只记录）" },
@@ -623,17 +628,18 @@ function buildTools(): WebMCPToolDef[] {
           if (type !== "image" && type !== "svg" && type !== "font") {
             return err("type 必须是 image/svg/font");
           }
-          const asset = await importAsset({
+          const { asset, warnings } = await importAssetDetailed({
             url,
             type,
             name: typeof input.name === "string" ? input.name : undefined,
             maxWidth: typeof input.maxWidth === "number" ? input.maxWidth : undefined,
             maxHeight: typeof input.maxHeight === "number" ? input.maxHeight : undefined,
+            targetBytes: typeof input.targetBytes === "number" ? input.targetBytes : undefined,
             source: typeof input.source === "string" ? input.source : undefined,
             license: typeof input.license === "string" ? input.license : undefined,
             author: typeof input.author === "string" ? input.author : undefined,
           });
-          return { ok: true, assetId: asset.id, asset: assetSummary(asset) };
+          return { ok: true, assetId: asset.id, asset: assetSummary(asset), bytes: asset.bytes ?? 0, warnings };
         } catch (e) {
           return fail(e);
         }

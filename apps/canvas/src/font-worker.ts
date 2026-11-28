@@ -22,7 +22,7 @@ type AnyFont = any;
 type AnyGlyph = any;
 type AnyRun = any;
 
-const fontCache = new Map<string, Promise<AnyFont>>();
+const fontCache = new Map<string, Promise<{ font: AnyFont; bytes: number }>>();
 
 const PRIVATE_HOST_RE =
   /^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.0\.0\.0$|\[?::1\]?$|\[?fc[0-9a-f]{2}:|\[?fe[89ab][0-9a-f]:)/i;
@@ -34,9 +34,16 @@ function validateFontUrl(value: string): URL {
   } catch {
     throw new Error("字体 URL 不是合法 URL");
   }
-  const isLocalDev = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  const workerIsLocalDev = typeof self !== "undefined"
+    && self.location?.protocol === "http:"
+    && (self.location.hostname === "localhost" || self.location.hostname === "127.0.0.1");
+  const targetIsLocal = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  if (targetIsLocal && !workerIsLocalDev) {
+    throw new Error("字体 URL 的本机地址只允许在本地开发页使用（页面 origin 非 localhost）");
+  }
+  const isLocalDev = targetIsLocal && workerIsLocalDev;
   if (u.protocol !== "https:" && !isLocalDev) {
-    throw new Error("字体 URL 只允许 https:（本地 dev 允许 localhost）");
+    throw new Error("字体 URL 只允许 https:（本地 dev 页允许 localhost）");
   }
   if (!isLocalDev && PRIVATE_HOST_RE.test(u.hostname)) {
     throw new Error(`字体 URL 不允许字面私网/链路本地地址（${u.hostname}）`);
@@ -44,20 +51,44 @@ function validateFontUrl(value: string): URL {
   return u;
 }
 
-async function loadFont(url: string): Promise<AnyFont> {
+/** 字体 fetch：禁止自动跟随重定向；逐跳复验协议/私网（P1 SSRF）。 */
+async function fetchWithRedirectCheck(startUrl: string, signal: AbortSignal): Promise<Response> {
+  let current = new URL(startUrl);
+  for (let hop = 0; hop <= 5; hop += 1) {
+    validateFontUrl(current.toString());
+    const res = await fetch(current, { redirect: "manual", signal });
+    // 浏览器 fetch(manual) 把 3xx 变成 opaqueredirect（status 0、无 Location）——
+    // 无法逐跳复验，直接拒绝；Node/测试环境仍走下面的 Location 逐跳复验。
+    if (res.type === "opaqueredirect" || res.status === 0) {
+      throw new Error("字体重定向被拒绝（不跟随 3xx，防 SSRF；请使用直链）");
+    }
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const location = res.headers.get("location");
+      void res.body?.cancel().catch(() => {});
+      if (!location) throw new Error(`字体重定向（${res.status}）缺 location`);
+      current = new URL(location, current);
+      continue;
+    }
+    return res;
+  }
+  throw new Error("字体重定向超过 5 跳");
+}
+
+async function loadFont(url: string): Promise<{ font: AnyFont; bytes: number }> {
   validateFontUrl(url);
   let p = fontCache.get(url);
   if (!p) {
     p = (async () => {
       let res: Response;
       try {
-        res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+        res = await fetchWithRedirectCheck(url, AbortSignal.timeout(20_000));
       } catch (e) {
+        if (e instanceof Error && /重定向/.test(e.message)) throw e;
         if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
           throw new Error("字体加载超时：请确认 URL 可直连，或上传素材库后用 /uploads URL");
         }
         // fetch 网络层 TypeError 是 CORS 拒绝/不可达的典型形态
-        throw new Error("字体跨源加载失败（CORS/网络）：请上传素材库后用 /uploads 回源 URL");
+        throw new Error("字体跨源加载失败（CORS/网络/重定向被拒绝）：请上传素材库后用 /uploads 回源 URL");
       }
       if (!res.ok) {
         throw new Error(`字体加载失败（HTTP ${res.status}）：请确认 URL 可直连，或上传素材库后用 /uploads URL`);
@@ -65,7 +96,7 @@ async function loadFont(url: string): Promise<AnyFont> {
       const buf = await res.arrayBuffer();
       if (buf.byteLength === 0) throw new Error("字体文件为空");
       if (buf.byteLength > 30 * 1024 * 1024) throw new Error("字体文件超过 30MB 上限");
-      return createFont(new Uint8Array(buf));
+      return { font: createFont(new Uint8Array(buf)), bytes: buf.byteLength };
     })().catch((e) => {
       fontCache.delete(url);
       throw e;
@@ -75,7 +106,47 @@ async function loadFont(url: string): Promise<AnyFont> {
   return p;
 }
 
-function fontInfo(font: AnyFont, source: string): FontInfo {
+/** 码点集合 → 有界连续区间（相邻合并；最多 64 段）。 */
+function boundedCharacterRanges(codes: number[]): { ranges: Array<{ start: number; end: number }>; truncated: boolean } {
+  const sorted = Array.from(new Set(codes.filter((cp) => Number.isInteger(cp) && cp >= 0))).sort((a, b) => a - b);
+  if (sorted.length === 0) return { ranges: [], truncated: false };
+  const ranges: Array<{ start: number; end: number }> = [];
+  let start = sorted[0];
+  let prev = start;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cp = sorted[i];
+    if (cp !== prev + 1) {
+      ranges.push({ start, end: prev });
+      start = cp;
+    }
+    prev = cp;
+  }
+  ranges.push({ start, end: prev });
+  const MAX = 64;
+  return { ranges: ranges.slice(0, MAX), truncated: ranges.length > MAX };
+}
+
+function weightOf(font: AnyFont): number {
+  const os2 = font["OS/2"];
+  if (os2 && Number.isFinite(os2.usWeightClass)) return Number(os2.usWeightClass);
+  const sub = String(font.subfamilyName ?? "").toLowerCase();
+  if (/black|heavy/.test(sub)) return 900;
+  if (/extrabold|ultrabold/.test(sub)) return 800;
+  if (/bold/.test(sub)) return 700;
+  if (/semibold|demibold/.test(sub)) return 600;
+  if (/medium/.test(sub)) return 500;
+  if (/light/.test(sub)) return 300;
+  if (/thin|hairline/.test(sub)) return 100;
+  return 400;
+}
+
+function styleOf(font: AnyFont): "normal" | "italic" {
+  const os2 = font["OS/2"];
+  if (os2 && (Number(os2.fsSelection) & 0x01) !== 0) return "italic";
+  return /italic|oblique/i.test(String(font.subfamilyName ?? "")) ? "italic" : "normal";
+}
+
+function fontInfo(font: AnyFont, source: string, bytes: number): FontInfo {
   const axes: FontInfo["axes"] = {};
   const rawAxes = font.variationAxes ?? {};
   for (const [name, axis] of Object.entries(rawAxes as Record<string, any>)) {
@@ -85,6 +156,9 @@ function fontInfo(font: AnyFont, source: string): FontInfo {
     family: String(font.familyName ?? ""),
     subfamily: String(font.subfamilyName ?? ""),
     postscriptName: String(font.postscriptName ?? ""),
+    weight: weightOf(font),
+    style: styleOf(font),
+    bytes,
     unitsPerEm: font.unitsPerEm,
     numGlyphs: font.numGlyphs,
     ascent: font.ascent,
@@ -97,7 +171,9 @@ function fontInfo(font: AnyFont, source: string): FontInfo {
       maxY: font.bbox?.maxY ?? 0,
     },
     axes,
-    characterSetSize: Array.isArray(font.characterSet) ? font.characterSet.length : 0,
+    characterSetSize: Array.from(font.characterSet ?? []).length,
+    characterSetRanges: boundedCharacterRanges(Array.from(font.characterSet ?? []) as number[]).ranges,
+    characterSetRangesTruncated: boundedCharacterRanges(Array.from(font.characterSet ?? []) as number[]).truncated,
     features: Array.isArray(font.availableFeatures) ? font.availableFeatures : [],
     hasColorGlyphs: Boolean(font.COLR || font.CPAL || font.sbix),
     source,
@@ -281,20 +357,21 @@ self.onmessage = async (ev: MessageEvent<FontWorkerRequest>) => {
   const req = ev.data;
   try {
     if (req.op === "font_info") {
-      const font = await loadFont(req.url);
-      const res: FontWorkerResponse = { id: req.id, ok: true, result: fontInfo(font, req.url) };
+      const loaded = await loadFont(req.url);
+      const res: FontWorkerResponse = { id: req.id, ok: true, result: fontInfo(loaded.font, req.url, loaded.bytes) };
       self.postMessage(res);
       return;
     }
     if (req.op === "text_to_svg") {
-      const font = withVariation(await loadFont(req.url), req.axes);
+      const loaded = await loadFont(req.url);
+      const font = withVariation(loaded.font, req.axes);
       const res: FontWorkerResponse = { id: req.id, ok: true, result: textToSvg(font, req) };
       self.postMessage(res);
       return;
     }
     if (req.op === "font_glyphs") {
-      const font = await loadFont(req.url);
-      const res: FontWorkerResponse = { id: req.id, ok: true, result: glyphs(font, req.chars) };
+      const loaded = await loadFont(req.url);
+      const res: FontWorkerResponse = { id: req.id, ok: true, result: glyphs(loaded.font, req.chars) };
       self.postMessage(res);
       return;
     }

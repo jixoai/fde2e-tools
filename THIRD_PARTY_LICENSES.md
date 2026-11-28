@@ -8,7 +8,6 @@
 | @resvg/resvg-wasm | 2.6.x | MPL-2.0 | SVG → PNG（WASM） |
 | fontkit | 2.0.x | MIT | 字体解析/字形路径 |
 | linebreak | 1.1.x | MIT | Unicode 换行 |
-| bidi-js | 1.0.x | MIT | 双向文本 |
 | svgpath | 2.6.x | MIT | SVG path 变换 |
 | dompurify | 3.x | Apache-2.0 OR MPL-2.0 | SVG 清洗 |
 | @paper-design/shaders | 0.0.82 | Apache-2.0 | Paper Shaders：WebGL2 背景生成/图像处理（mesh/glass/paper） |

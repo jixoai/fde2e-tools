@@ -25,6 +25,7 @@ import { BUILTIN_SHAPES } from "../packages/canvas-assets/src/shapes.ts";
 import { BUILTIN_FONTS } from "../packages/canvas-assets/src/fonts.ts";
 import { SUPPORTED_RECIPE_REQUIRES } from "../packages/canvas-assets/src/types.ts";
 import { collectFontWarnings } from "../apps/canvas/src/font-warnings.ts";
+import { validateFetchableUrl } from "../apps/canvas/src/spec.ts";
 import { RECIPES, STYLES, getRecipe, listRecipes } from "../apps/canvas/src/recipes.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -138,6 +139,12 @@ test("3.9 字体 fixture：TTF/OTF/WOFF/WOFF2 可解析；损坏/空/非字体�
     assert.throws(() => fontkit.create(readFileSync(join(FIXTURES, name))), `${name} 应解析失败`);
   }
   assert.ok(statSync(join(FIXTURES, "inter.woff2")).size > 1024);
+});
+
+test("P1 SSRF：非本地页禁止本机地址（Node 无 location）", () => {
+  assert.throws(() => validateFetchableUrl("http://127.0.0.1:9/x.png", "test"), /本机地址只允许在本地开发页/);
+  assert.throws(() => validateFetchableUrl("http://localhost/x.png", "test"), /本机地址只允许在本地开发页/);
+  assert.doesNotThrow(() => validateFetchableUrl("https://example.com/x.png", "test"));
 });
 
 test("B4 彩色/变量/复杂脚本 warning 不静默", () => {

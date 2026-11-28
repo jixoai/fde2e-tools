@@ -177,6 +177,7 @@ async function main() {
 
     const info = await call("font_info", { url: fontUrl, source: "omni:/uploads", license: "OFL-1.1" });
     assert(info.ok && info.family === "Inter" && info.numGlyphs > 0, `font_info 失败：${JSON.stringify(info).slice(0, 300)}`);
+    assert(Number.isFinite(info.weight) && info.bytes > 0 && Array.isArray(info.characterSetRanges), `font_info 元数据缺失：${JSON.stringify(info).slice(0, 200)}`);
     const text = await call("text_to_svg", { url: fontUrl, text: "OMNI FONT / UPLOADS", fontSize: 64, fill: "#111827" });
     assert(text.ok && text.node, `text_to_svg 失败：${JSON.stringify(text).slice(0, 300)}`);
 
@@ -214,7 +215,10 @@ async function main() {
 
     await page.screenshot({ path: join(IMG, "omni-uploads.png") });
     steps.push({
+      id: "S1",
       intent: "真实 omni 服务端上传 WOFF2/SVG → /uploads CORS → Canvas font_info/text_to_svg/import_asset → render/export。",
+      assertion: `tools=${toolNames.length}；font=${info.family}/${info.numGlyphs}/w${info.weight}/${info.bytes}B；inspect=${inspect.nodes.length} 节点；iconfont=${symbol[1]}；assetId=${imported.assetId}；PNG ${png.width}×${png.height}`,
+      image: "img/omni-uploads.png",
       fontUrl,
       svgUrl,
       iconSource: ICONFONT_SPRITE,
@@ -223,12 +227,22 @@ async function main() {
       inspectNodes: inspect.nodes.length,
       family: info.family,
       glyphs: info.numGlyphs,
+      weight: info.weight,
+      bytes: info.bytes,
       textLines: text.lines?.length ?? null,
       assetId: imported.assetId,
       png: { width: png.width, height: png.height, bytes: png.bytes },
       ok: true,
     });
-    writeFileSync(join(REPORT, "steps.json"), JSON.stringify({ title: "Canvas × omni /uploads E2E", steps }, null, 2));
+    writeFileSync(join(REPORT, "steps.json"), JSON.stringify({
+      title: "Canvas × omni /uploads 技能素材链 E2E",
+      brand: "FDE2E™ fde2e-tools · 端到端交付报告",
+      subtitle: "真 omni 服务端上传 WOFF2 + iconfont.cn sprite 提取 SVG → /uploads CORS → Canvas 工具链",
+      meta: `2026-11-28 · canvas-tool-v1 Wave B2 · ${steps.length} 步全绿`,
+      thesis: "国内源素材/字体经 omni 素材库 /uploads 回源，Canvas 用 font_info/text_to_svg/import_asset/render/export 消费。",
+      sections: [{ title: "1 · 素材库回源链", note: "真 omni 服务 + 真 /uploads。", steps }],
+      summary: { pass: steps.length, fail: 0 },
+    }, null, 2));
     console.log(`✓ Canvas × omni /uploads E2E 通过：${info.family}/${info.numGlyphs} glyphs；assetId=${imported.assetId}；PNG ${png.width}×${png.height}`);
     console.log(`  证据 → ${REPORT}`);
   } finally {

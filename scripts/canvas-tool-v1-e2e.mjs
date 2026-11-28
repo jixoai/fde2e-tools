@@ -46,6 +46,16 @@ function serve({ cors = true } = {}) {
         res.end('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><path d="M60 8 L73 44 L112 44 L81 66 L92 104 L60 81 L28 104 L39 66 L8 44 L47 44 Z" fill="#f5b301"/></svg>');
         return;
       }
+      if (name === "cleanable.svg") {
+        res.writeHead(200, { ...headers, "access-control-allow-origin": "*" });
+        res.end('<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>');
+        return;
+      }
+      if (name === "redirect-private.woff2" || name === "redirect-private.svg") {
+        res.writeHead(302, { location: name.endsWith(".woff2") ? "http://10.0.0.1/x.woff2" : "http://192.168.1.1/x.svg" });
+        res.end();
+        return;
+      }
       if (name === "oversize.ttf") {
         headers["content-length"] = String(31 * 1024 * 1024 + 1);
         res.writeHead(200, headers);
@@ -100,9 +110,11 @@ async function main() {
   page.setDefaultNavigationTimeout(120000);
   try {
     await page.goto(base, { waitUntil: "domcontentloaded" });
+    const REQUIRED_TOOLS = ["render_card", "inspect_layout", "export_svg", "export_canvas_png", "list_assets", "list_recipes", "list_styles", "list_fonts", "font_info", "text_to_svg", "import_asset"];
     await page.waitForFunction(
-      () => document.modelContext && document.modelContext.getTools().then((ts) => ts.some((t) => t.name === "render_card")),
-      { timeout: 180000 },
+      (required) => document.modelContext && document.modelContext.getTools().then((ts) => required.every((n) => ts.some((t) => t.name === n))),
+      REQUIRED_TOOLS,
+      { timeout: 180000, polling: 500 },
     );
     async function call(name, input) {
       return page.evaluate(async ({ name, input }) => {
@@ -148,14 +160,22 @@ async function main() {
     assert(svg.ok && String(svg.svg).startsWith("<svg"), "export_svg 失败");
     const png = await call("export_canvas_png", { scale: 2, filename: "canvas-tool-v1.png" });
     assert(png.ok && png.width === 2160 && png.height === 2880, `export PNG 失败：${JSON.stringify(png).slice(0, 200)}`);
-    steps.push({ no: 2, title: "inspect + 导出", assertion: `inspect 节点 ${inspect.nodes.length}；SVG ${svg.bytes}B；PNG ${png.width}×${png.height}`, ok: true });
+    await page.evaluate(() => document.getElementById("canvas-preview")?.scrollIntoView({ block: "center" }));
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(IMG, "02-inspect-export.png") });
+    steps.push({ no: 2, title: "inspect + 导出", assertion: `inspect 节点 ${inspect.nodes.length}；SVG ${svg.bytes}B；PNG ${png.width}×${png.height}`, image: "img/02-inspect-export.png", ok: true });
 
     const fixtureCases = [["inter.ttf", "TTF"], ["source-sans-3.otf", "OTF"], ["inter.woff", "WOFF"], ["inter.woff2", "WOFF2"]];
     const facts = [];
     for (const [file, kind] of fixtureCases) {
       const info = await call("font_info", { url: fixtureBase + file });
       assert(info.ok && info.family && info.numGlyphs > 0, `${kind} fixture 失败：${JSON.stringify(info).slice(0, 200)}`);
-      facts.push(`${kind}=${info.family}/${info.numGlyphs}`);
+      assert(Number.isFinite(info.weight) && info.weight >= 100 && info.weight <= 900, `${kind} weight 缺失/非法：${info.weight}`);
+      assert(info.style === "normal" || info.style === "italic", `${kind} style 非法：${info.style}`);
+      assert(Number.isInteger(info.bytes) && info.bytes > 1000, `${kind} bytes 非法：${info.bytes}`);
+      assert(Array.isArray(info.characterSetRanges) && info.characterSetRanges.length > 0, `${kind} characterSetRanges 缺失`);
+      assert(typeof info.characterSetRangesTruncated === "boolean", `${kind} characterSetRangesTruncated 缺失`);
+      facts.push(`${kind}=${info.family}/${info.numGlyphs}/w${info.weight}/${info.style}/${info.bytes}B`);
     }
     const noCorsInfo = await call("font_info", { url: noCorsBase + "inter.ttf" });
     assert(noCorsInfo.ok === false && String(noCorsInfo.error).includes("素材库"), `无 CORS 未兜底：${JSON.stringify(noCorsInfo).slice(0, 200)}`);
@@ -165,9 +185,14 @@ async function main() {
     assert(empty.ok === false && String(empty.error).includes("空"), `空字体未拒绝：${JSON.stringify(empty)}`);
     const oversize = await call("font_info", { url: fixtureBase + "oversize.ttf" });
     assert(oversize.ok === false && String(oversize.error).includes("30MB"), `超限字体未拒绝：${JSON.stringify(oversize).slice(0, 200)}`);
+    const redirectFont = await call("font_info", { url: fixtureBase + "redirect-private.woff2" });
+    assert(redirectFont.ok === false && /重定向|私网|不允许/.test(String(redirectFont.error)), `重定向到私网未拒绝：${JSON.stringify(redirectFont).slice(0, 240)}`);
+    const redirectSvg = await call("import_asset", { url: fixtureBase + "redirect-private.svg", type: "svg" });
+    assert(redirectSvg.ok === false && /重定向|私网|不允许/.test(String(redirectSvg.error)), `SVG 重定向到私网未拒绝：${JSON.stringify(redirectSvg).slice(0, 240)}`);
     const text = await call("text_to_svg", { url: fixtureBase + "inter.woff2", text: "UPLOADS FONT / INTER", fontSize: 56, fill: "#111827" });
     assert(text.ok && text.node && text.node.type === "svg", `text_to_svg 失败：${JSON.stringify(text).slice(0, 200)}`);
-    steps.push({ no: 3, title: "字体 fixtures（TTF/OTF/WOFF/WOFF2 + 负例）", assertion: `${facts.join(" · ")}；noCors/corrupt/empty/oversize 均 ok:false；text_to_svg node=svg`, ok: true });
+    await page.screenshot({ path: join(IMG, "03-font-fixtures.png") });
+    steps.push({ no: 3, title: "字体 fixtures（TTF/OTF/WOFF/WOFF2 + 负例）", assertion: `${facts.join(" · ")}；noCors/corrupt/empty/oversize/redirect-private 均 ok:false；text_to_svg node=svg`, image: "img/03-font-fixtures.png", ok: true });
 
     const svgUrl = `${base}fixtures/star.svg`;
     const imported = await call("import_asset", { url: svgUrl, type: "svg", name: "fixture-star" });
@@ -181,10 +206,42 @@ async function main() {
     await page.waitForFunction((prev) => document.getElementById("canvas-preview")?.getAttribute("src") !== prev, beforeComposed, { timeout: 60000 });
     await page.evaluate(() => document.getElementById("canvas-preview")?.scrollIntoView({ block: "center" }));
     await page.waitForTimeout(500);
-    await page.screenshot({ path: join(IMG, "02-font-and-import.png") });
-    steps.push({ no: 4, title: "import_asset + 字体 path 组合", assertion: `assetId=${imported.assetId}；render ok 800×500`, image: "img/02-font-and-import.png", ok: true });
+    await page.screenshot({ path: join(IMG, "04-import.png") });
+    const compressed = await call("import_asset", {
+      url: "https://images.pexels.com/photos/302899/pexels-photo-302899.jpeg?w=2400&auto=compress&cs=tinysrgb",
+      type: "image",
+      maxWidth: 1200,
+      maxHeight: 1200,
+      targetBytes: 40000,
+    });
+    assert(compressed.ok && compressed.bytes > 0 && compressed.bytes <= 40000, `targetBytes 压缩未达上限：${JSON.stringify(compressed).slice(0, 240)}`);
+    assert(Array.isArray(compressed.warnings) && compressed.warnings.some((w) => ["compressed", "resized"].includes(w.code)), `压缩 warnings 缺失：${JSON.stringify(compressed.warnings)}`);
+    const cleaned = await call("import_asset", { url: `${fixtureBase}cleanable.svg`, type: "svg" });
+    assert(cleaned.ok && Array.isArray(cleaned.warnings) && cleaned.warnings.some((w) => w.code === "svg_sanitized"), `SVG 清洗 warning 缺失：${JSON.stringify(cleaned).slice(0, 240)}`);
+    steps.push({ no: 4, title: "import_asset targetBytes/清洗 warnings + 字体 path 组合", assertion: `assetId=${imported.assetId}；render ok 800×500；压缩 ${compressed.bytes}B≤40000 ${compressed.warnings.map((w) => w.code).join(",")}；SVG cleaning warning`, image: "img/04-import.png", ok: true });
 
-    writeFileSync(join(REPORT, "steps.json"), JSON.stringify({ title: "canvas-tool-v1 定向 E2E", date: "2026-11-28", steps }, null, 2));
+    const reportSteps = steps.map((s) => ({
+      id: `S${s.no}`,
+      intent: s.title,
+      assertion: s.assertion,
+      image: s.image,
+      imageMeta: s.image ? "1440×960 · Chromium 实拍" : undefined,
+      ok: s.ok,
+    }));
+    writeFileSync(join(REPORT, "steps.json"), JSON.stringify({
+      title: "Canvas 工具 v1：素材/配方/字体/导入定向 E2E",
+      brand: "FDE2E™ fde2e-tools · 端到端交付报告",
+      subtitle: "registry 单源（32 背景/17 形状/10 字体/22 配方）+ 四格式字体 fixtures + targetBytes/SSRF 负例 + import_asset",
+      meta: `2026-11-28 · canvas-tool-v1 Wave B2 · 真 Chromium WebMCP · ${steps.length} 步全绿`,
+      thesis: "本轮补齐 reviewer P1-2/P1-3/P1-4：font_info 有界元数据、import_asset targetBytes/清洗 warnings、localhost 门与重定向逐跳复验。",
+      env: [
+        ["仓库", "fde2e-tools-v0 · apps/canvas（Satori 0.63.x + resvg-wasm）"],
+        ["验证方式", "Playwright Chromium 156 + --enable-blink-features=WebMCP；本地 dist 静态服务"],
+        ["证据", "逐步截图 + tool 断言；E2E 报告由 scripts/e2e-report-gen.mjs 生成"],
+      ],
+      sections: [{ title: "1 · 素材/配方/字体/导入", note: "WebMCP 原生工具面 + 字体 fixtures + 负例 + import_asset。", steps: reportSteps }],
+      summary: { pass: steps.filter((s) => s.ok).length, fail: steps.filter((s) => !s.ok).length },
+    }, null, 2));
     console.log(`✓ canvas-tool-v1 定向 E2E 通过：${steps.length} 步 → ${REPORT}`);
   } finally {
     await browser.close().catch(() => {});

@@ -137,9 +137,16 @@ function checkFetchableUrl(value: string, where: string): void {
   } catch {
     throw new SpecError("E_SPEC_URL", `${where} 不是合法 URL`);
   }
-  const isLocalDev = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  const pageIsLocalDev = typeof location !== "undefined"
+    && location.protocol === "http:"
+    && (location.hostname === "localhost" || location.hostname === "127.0.0.1");
+  const targetIsLocal = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  if (targetIsLocal && !pageIsLocalDev) {
+    throw new SpecError("E_SPEC_URL", `${where} 本机地址只允许在本地开发页使用（页面 origin 非 localhost）`);
+  }
+  const isLocalDev = targetIsLocal && pageIsLocalDev;
   if (u.protocol !== "https:" && !isLocalDev) {
-    throw new SpecError("E_SPEC_URL", `${where} 只允许 https:（本地 dev 允许 localhost）`);
+    throw new SpecError("E_SPEC_URL", `${where} 只允许 https:（本地 dev 页允许 localhost）`);
   }
   if (!isLocalDev && PRIVATE_HOST_RE.test(u.hostname)) {
     throw new SpecError("E_SPEC_URL", `${where} 不允许字面私网/链路本地地址（${u.hostname}）`);

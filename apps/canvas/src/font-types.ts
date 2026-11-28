@@ -3,10 +3,21 @@
  * Worker 与主线程共用；不依赖 DOM。
  */
 
+export interface CharacterRange {
+  start: number;
+  end: number;
+}
+
 export interface FontInfo {
   family: string;
   subfamily: string;
   postscriptName: string;
+  /** OS/2 usWeightClass（100–900；缺失按 subfamily 推断） */
+  weight: number;
+  /** normal | italic（OS/2 fsSelection / subfamily） */
+  style: "normal" | "italic";
+  /** 文件字节数（有界元数据，不回传字体字节） */
+  bytes: number;
   unitsPerEm: number;
   numGlyphs: number;
   ascent: number;
@@ -15,6 +26,9 @@ export interface FontInfo {
   bbox: { minX: number; minY: number; maxX: number; maxY: number };
   axes: Record<string, { min: number; max: number; default: number }>;
   characterSetSize: number;
+  /** 有界码点区间（相邻码点合并；最多 64 段） */
+  characterSetRanges: CharacterRange[];
+  characterSetRangesTruncated: boolean;
   features: string[];
   hasColorGlyphs: boolean;
   source: string;
