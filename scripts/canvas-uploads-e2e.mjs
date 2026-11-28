@@ -132,8 +132,14 @@ async function main() {
     }
 
     const fontUrl = `${omniBase}${await upload(join(ROOT, "apps/canvas/public/fonts/inter.woff2"), "font/woff2")}`;
-    const svgSource = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><path d="M60 8 L73 44 L112 44 L81 66 L92 104 L60 81 L28 104 L39 66 L8 44 L47 44 Z" fill="#f5b301"/></svg>';
-    const svgTmp = `${tmp}-star.svg`;
+    // 国内源素材：iconfont.cn 官方 sprite（at.alicdn.com）→ 提取一个 symbol → 真 SVG；
+    // 不伪造 iconfont 单图标直链（iconfont 只发布整包 sprite/SVG 字体）。
+    const ICONFONT_SPRITE = "https://at.alicdn.com/t/c/font_4824150_3uaoe15bhq.js";
+    const spriteText = await (await fetch(ICONFONT_SPRITE)).text();
+    const symbol = /<symbol[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/symbol>/.exec(spriteText);
+    assert(symbol, "iconfont sprite 未找到 symbol");
+    const svgSource = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 1024 1024" data-icon="${symbol[1]}">${symbol[2]}</svg>`;
+    const svgTmp = `${tmp}-iconfont.svg`;
     writeFileSync(svgTmp, svgSource);
     const svgUrl = `${omniBase}${await upload(svgTmp, "image/svg+xml")}`;
 
@@ -161,6 +167,12 @@ async function main() {
         const raw = await document.modelContext.executeTool(t, input);
         return typeof raw === "string" ? JSON.parse(raw) : raw;
       }, { name, input });
+    }
+
+    // open → webmcp_list：真 Chromium WebMCP 原生工具面
+    const toolNames = await page.evaluate(async () => (await document.modelContext.getTools()).map((t) => t.name));
+    for (const need of ["render_card", "inspect_layout", "export_canvas_png", "font_info", "text_to_svg", "import_asset"]) {
+      assert(toolNames.includes(need), `webmcp_list 缺 ${need}（实际 ${toolNames.join(",")}）`);
     }
 
     const info = await call("font_info", { url: fontUrl, source: "omni:/uploads", license: "OFL-1.1" });
@@ -192,6 +204,8 @@ async function main() {
       },
     });
     assert(render.ok, `render_card 失败：${JSON.stringify(render).slice(0, 300)}`);
+    const inspect = await call("inspect_layout", {});
+    assert(inspect.ok && Array.isArray(inspect.nodes) && inspect.nodes.length > 0, `inspect_layout 失败：${JSON.stringify(inspect).slice(0, 200)}`);
     await page.waitForFunction((prev) => document.getElementById("canvas-preview")?.getAttribute("src") !== prev, beforePreview, { timeout: 120000 });
     await page.evaluate(() => document.getElementById("canvas-preview")?.scrollIntoView({ block: "center" }));
     await page.waitForTimeout(600);
@@ -203,6 +217,10 @@ async function main() {
       intent: "真实 omni 服务端上传 WOFF2/SVG → /uploads CORS → Canvas font_info/text_to_svg/import_asset → render/export。",
       fontUrl,
       svgUrl,
+      iconSource: ICONFONT_SPRITE,
+      icon: symbol[1],
+      tools: toolNames.length,
+      inspectNodes: inspect.nodes.length,
       family: info.family,
       glyphs: info.numGlyphs,
       textLines: text.lines?.length ?? null,
