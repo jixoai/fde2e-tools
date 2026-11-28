@@ -1,0 +1,10 @@
+{
+  "name": "@fde2e-tools/canvas-assets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Canvas 内置素材 registry 单源：background/font/shape/recipe 类型、摘要/过滤/分页与许可登记",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

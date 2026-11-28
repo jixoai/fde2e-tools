@@ -21,10 +21,11 @@
 | Material Icons | react-icons/md | Apache-2.0 | 图标目录（Material Icons） |
 | react / react-dom | 19.x | MIT | UI |
 | Noto Sans SC | Google Fonts | OFL-1.1（见 `packages/shared/assets/fonts/OFL.txt`） | 内置中文字体；`*.subset.woff2` 为构建期常用字子集 |
+| Inter / JetBrains Mono / Lato / Literata / Merriweather / Montserrat / Open Sans / Source Sans 3 / Source Serif 4 | Google Fonts / Adobe Fonts | OFL-1.1（全文见 `apps/canvas/third-party/fonts/`） | 内置英文字体（同源 WOFF2 + Satori TTF） |
 
 - MPL-2.0 组件的源码可从其 npm 包/上游仓库获取；本仓不修改其源码。
 - 字体版权不拦截：用户提供的字体 URL 由使用方自行确认授权，Canvas 只记录 provenance。
-- **字体目录（`apps/canvas/src/font-catalog.ts`）不托管、不转存任何字体字节**：只登记 id/family/来源 URL/cssUrl/许可/usage。内置 Noto Sans SC 随包（OFL-1.1）；其余条目指向 @fontsource（jsDelivr）直链或官方字体源，下载与授权由使用方按各自许可处理。
+- **字体目录（`apps/canvas/src/font-catalog.ts`）不托管、不转存任何字体字节**：只登记 id/family/来源 URL/cssUrl/许可/usage。内置 10 族 OFL 字体随包（`apps/canvas/public/fonts/`，WOFF2 + TTF 同源分发）；其余条目指向 @fontsource（jsDelivr）直链或官方字体源，下载与授权由使用方按各自许可处理。
 
 ## 图标目录（react-icons 六族）
 

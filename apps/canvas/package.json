@@ -11,6 +11,7 @@
   "name": "canvas",
   "description": "Canvas 画布工具 · Satori 确定性出图（JSON spec → SVG/PNG，纯客户端零后端）",
   "dependencies": {
+    "@fde2e-tools/canvas-assets": "workspace:*",
     "@fde2e-tools/shared": "workspace:*",
     "@paper-design/shaders": "0.0.82",
     "@resvg/resvg-wasm": "^2.6.2",

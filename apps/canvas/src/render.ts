@@ -12,6 +12,7 @@ import { initWasm as initResvgWasm, Resvg } from "@resvg/resvg-wasm";
 import resvgWasmUrl from "@resvg/resvg-wasm/index_bg.wasm?url";
 import notoRegularUrl from "../../../packages/shared/assets/fonts/NotoSansSC-Regular.ttf?url";
 import notoBoldUrl from "../../../packages/shared/assets/fonts/NotoSansSC-Bold.ttf?url";
+import { BUILTIN_FONTS } from "@fde2e-tools/canvas-assets";
 import { normalizeSpec, type CanvasSpec, type SpecNode, type SpecWarning } from "./spec";
 import { getAsset } from "./assets";
 import { resolvePreprocess } from "./preprocess";
@@ -52,7 +53,16 @@ export interface PngResult {
 
 let satoriReady: Promise<void> | null = null;
 let resvgReady: Promise<void> | null = null;
-let fontsReady: Promise<Array<{ name: string; data: ArrayBuffer; weight: 400 | 700; style: "normal" }>> | null = null;
+
+interface SatoriFont {
+  name: string;
+  data: ArrayBuffer;
+  weight: 400 | 700;
+  style: "normal";
+}
+
+const fontCache = new Map<string, Promise<SatoriFont>>();
+let notoReady: Promise<SatoriFont[]> | null = null;
 
 async function ensureSatori(): Promise<void> {
   if (!satoriReady) {
@@ -74,20 +84,71 @@ async function ensureResvg(): Promise<void> {
   return resvgReady;
 }
 
-async function fetchFont(url: string, weight: 400 | 700) {
+async function fetchFont(url: string, weight: 400 | 700, name = DEFAULT_FONT_FAMILY): Promise<SatoriFont> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`内置字体加载失败（${res.status}）：${url}`);
-  return { name: DEFAULT_FONT_FAMILY, data: await res.arrayBuffer(), weight, style: "normal" as const };
+  return { name, data: await res.arrayBuffer(), weight, style: "normal" as const };
 }
 
-async function loadFonts() {
-  if (!fontsReady) {
-    fontsReady = Promise.all([fetchFont(notoRegularUrl, 400), fetchFont(notoBoldUrl, 700)]).catch((e) => {
-      fontsReady = null;
+/** Noto Sans SC 是默认字体，始终可用（Regular/Bold 同源 TTF）。 */
+function loadNoto(): Promise<SatoriFont[]> {
+  if (!notoReady) {
+    notoReady = Promise.all([fetchFont(notoRegularUrl, 400), fetchFont(notoBoldUrl, 700)]).catch((e) => {
+      notoReady = null;
       throw e;
     });
   }
-  return fontsReady;
+  return notoReady;
+}
+
+/** 收集 spec 里出现的 fontFamily（含嵌套 style），只加载命中的内置 Satori 字体。 */
+function collectFontFamilies(node: SpecNode | string, out = new Set<string>()): Set<string> {
+  if (typeof node === "string") return out;
+  const style = node.props.style;
+  if (style && typeof style === "object") {
+    const raw = (style as Record<string, unknown>).fontFamily;
+    if (typeof raw === "string") {
+      for (const part of raw.split(",")) {
+        const family = part.trim().replace(/^["']|["']$/g, "");
+        if (family) out.add(family.toLowerCase());
+      }
+    }
+  }
+  const children = node.props.children;
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      if (typeof child !== "string") collectFontFamilies(child, out);
+    }
+  }
+  return out;
+}
+
+async function loadFontsFor(spec: CanvasSpec): Promise<SatoriFont[]> {
+  const families = collectFontFamilies(spec.root);
+  families.add(DEFAULT_FONT_FAMILY.toLowerCase());
+  const base = await loadNoto();
+  const extras = BUILTIN_FONTS.filter(
+    (asset) =>
+      asset.type === "font" &&
+      asset.id !== "font-noto-sans-sc" &&
+      asset.satoriUrl &&
+      families.has((asset.family ?? "").toLowerCase()),
+  );
+  const loaded = await Promise.all(
+    extras.map((asset) => {
+      const key = asset.satoriUrl!;
+      let p = fontCache.get(key);
+      if (!p) {
+        p = fetchFont(key, 400, asset.family ?? DEFAULT_FONT_FAMILY).catch((e) => {
+          fontCache.delete(key);
+          throw e;
+        });
+        fontCache.set(key, p);
+      }
+      return p;
+    }),
+  );
+  return [...base, ...loaded];
 }
 
 function resolveRefValue(value: string, preMap: Record<string, string>): string | null {
@@ -159,7 +220,7 @@ export async function renderCanvas(rawSpec: unknown): Promise<RenderResult> {
   const { spec, warnings: specWarnings } = normalizeSpec(rawSpec);
   const preprocess = await resolvePreprocess(spec);
   resolveAssetRefs(spec.root, preprocess.assetIds);
-  const fonts = await loadFonts();
+  const fonts = await loadFontsFor(spec);
   const nodes: LayoutNode[] = [];
   const styleWarnings: SpecWarning[] = [];
   const svg = await satori(toElement(spec.root), {

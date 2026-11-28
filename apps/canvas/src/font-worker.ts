@@ -8,6 +8,7 @@
 import { create as createFont } from "fontkit";
 import linebreak from "linebreak";
 import svgpath from "svgpath";
+import { collectFontWarnings } from "./font-warnings";
 import type {
   FontInfo,
   FontWorkerRequest,
@@ -181,7 +182,7 @@ function textToSvg(
   const lineHeightPx = fontSize * lineHeight;
   const ascentPx = font.ascent * scale;
   const descentPx = Math.abs(font.descent) * scale;
-  const warnings: Array<{ code: string; message: string }> = [];
+  const warnings: Array<{ code: string; message: string }> = collectFontWarnings(font, String(req.text ?? ""), req.axes);
   const paragraphs = String(req.text ?? "").split(/\r?\n/);
   const linesText: string[] = [];
   for (const p of paragraphs) {

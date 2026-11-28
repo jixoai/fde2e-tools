@@ -16,6 +16,7 @@ import { inspectCanvas, inspectToText } from "./inspect";
 import { fontGlyphs, fontInfo, textToSvg } from "./font-client";
 import { assetSummary, getAsset, importAsset, listAssets, registerGeneratedAsset, type AssetType } from "./assets";
 import { getRecipe, listRecipes, STYLES } from "./recipes";
+import { BUILTIN_FONTS, assertRecipeSupported, paginate, recipeSummary } from "@fde2e-tools/canvas-assets";
 import { listFontCatalog } from "./font-catalog";
 import { ICON_LIBRARIES, getIcon, iconCount, searchIcons } from "./icons/catalog";
 import { demoSummary, getDemo, listDemos } from "./demos";
@@ -110,9 +111,14 @@ function withinBudget<T extends Record<string, unknown>>(
   return err(`结果超过 ${RESULT_BUDGET_BYTES} 字节预算（${bytes} bytes）；请缩小输入或分页读取`);
 }
 
-const FONTS = [
-  { family: "Noto Sans SC", weights: [400, 700], source: "builtin", license: "OFL-1.1" },
-];
+const FONTS = BUILTIN_FONTS.map((asset) => ({
+  family: asset.family,
+  weights: asset.weights ?? [400],
+  source: "builtin" as const,
+  license: asset.license,
+  assetId: asset.id,
+  satori: Boolean(asset.satoriUrl),
+}));
 
 /* ---------------- Paper Shaders 工具实现（工具与人类 UI 共用） ---------------- */
 
@@ -474,17 +480,40 @@ function buildTools(): WebMCPToolDef[] {
     {
       name: "list_recipes",
       title: "列出配方",
-      description: "返回内置配方摘要（id/name/tags/ratio/requires），不返回完整 spec。",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      description: "返回内置配方摘要（id/name/tags/ratio/requires），支持 style/q 过滤与 cursor/limit 分页，不返回完整 spec。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          style: { type: "string", description: "可选风格（见 list_styles）" },
+          q: { type: "string", description: "可选关键词" },
+          cursor: { type: "string", description: "分页游标（上一页 nextCursor）" },
+          limit: { type: "integer", description: "每页条数（默认 20，上限 100）" },
+        },
+        additionalProperties: false,
+      },
       annotations: { readOnlyHint: true },
-      async execute() {
-        return { ok: true, recipes: listRecipes().map(({ spec: _spec, ...rest }) => rest) };
+      async execute(input) {
+        try {
+          const recipes = listRecipes({
+            style: typeof input.style === "string" ? input.style : undefined,
+            q: typeof input.q === "string" ? input.q : undefined,
+          });
+          const page = paginate(recipes, input.cursor, input.limit, 20);
+          return {
+            ok: true,
+            recipes: page.items.map(recipeSummary),
+            total: page.total,
+            nextCursor: page.nextCursor,
+          };
+        } catch (e) {
+          return err(e instanceof Error ? e.message : String(e));
+        }
       },
     },
     {
       name: "get_recipe",
       title: "读取配方",
-      description: "按 id 返回完整 recipe（含可直接渲染的 spec）；可用 render_card 渲染或覆盖文案/素材。",
+      description: "按 id 返回完整 recipe（含可直接渲染的 spec）；requires 含 Canvas v1 不支持能力时返回 ok:false。",
       inputSchema: {
         type: "object",
         properties: { id: { type: "string", description: "recipe id（见 list_recipes）" } },
@@ -496,31 +525,48 @@ function buildTools(): WebMCPToolDef[] {
         const id = String(input.id ?? "");
         const recipe = getRecipe(id);
         if (!recipe) return err(`recipe 不存在：${id}`);
+        try {
+          assertRecipeSupported(recipe);
+        } catch (e) {
+          return err(e instanceof Error ? e.message : String(e));
+        }
         return { ok: true, ...recipe };
       },
     },
     {
       name: "list_assets",
       title: "列出素材",
-      description: "返回内置/已导入素材摘要（id/type/name/tags/style/license/dimensions），不返回 dataUrl。",
+      description: "返回内置/已导入素材摘要（id/type/name/tags/style/license/dimensions），支持类型/风格/关键词过滤与 cursor/limit 分页，不返回 dataUrl。",
       inputSchema: {
         type: "object",
         properties: {
           type: { type: "string", enum: ["background", "shape", "font"], description: "可选类型" },
           style: { type: "string", description: "可选风格" },
           q: { type: "string", description: "可选关键词" },
+          cursor: { type: "string", description: "分页游标（上一页 nextCursor）" },
+          limit: { type: "integer", description: "每页条数（默认 50，上限 100）" },
         },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true },
       async execute(input) {
-        const type = input.type === "background" || input.type === "shape" || input.type === "font" ? (input.type as AssetType) : undefined;
-        const assets = listAssets({
-          type,
-          style: typeof input.style === "string" ? input.style : undefined,
-          q: typeof input.q === "string" ? input.q : undefined,
-        });
-        return { ok: true, assets: assets.map(assetSummary) };
+        try {
+          const type = input.type === "background" || input.type === "shape" || input.type === "font" ? (input.type as AssetType) : undefined;
+          const assets = listAssets({
+            type,
+            style: typeof input.style === "string" ? input.style : undefined,
+            q: typeof input.q === "string" ? input.q : undefined,
+          });
+          const page = paginate(assets, input.cursor, input.limit, 50);
+          return {
+            ok: true,
+            assets: page.items.map(assetSummary),
+            total: page.total,
+            nextCursor: page.nextCursor,
+          };
+        } catch (e) {
+          return err(e instanceof Error ? e.message : String(e));
+        }
       },
     },
     {
@@ -596,7 +642,7 @@ function buildTools(): WebMCPToolDef[] {
     {
       name: "list_styles",
       title: "列出风格",
-      description: "返回风格 → 字体/标签的摘要映射。",
+      description: "返回风格 → 字体/背景/形状/配方 的摘要映射。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       async execute() {

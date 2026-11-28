@@ -161,13 +161,13 @@ spec 形状：
 - 节点类型：div/span/p/img/svg；svg 子树允许 path/circle/rect/defs/g/...。
 - img.src 允许 data:image/... 或 asset:<id>（list_assets/get_asset 查 id；外部图片先 import_asset）。
 - 排版流程：render_card → inspect_layout（rect/overflow/off_canvas/contrast）→ 改 spec → export_svg/export_canvas_png。
-- 字体：list_fonts/get_asset 取内置 fontUrl；Satori 不支持时用 text_to_svg 转 path。字体授权由使用方负责，工具不拦截。
+- 字体：list_fonts/get_asset 取内置 fontUrl；内置 10 族 OFL 字体按 spec.fontFamily 懒加载 Satori TTF（Noto Sans SC 默认可用）；Satori 仍不支持时用 text_to_svg 转 path。字体授权由使用方负责，工具不拦截。
 - style 不支持 writingMode/columns/fontStretch；外部 url()/@import 会被拒绝。
 
 字体目录（常用中英文，不托管字体字节）：
 - list_font_catalog({language?:"zh"|"en", style?:"sans"|"serif"|"display"|"hand"|"mono", q?}) → id/family/languages/styles/weights/license/source/url|cssUrl/usage/builtin/notes
-- 内置 Noto Sans SC：usage="satori"，spec 里 fontFamily:"Noto Sans SC" 直接排版（离线可用，Regular/Bold）
-- 外部字体：usage="text_to_svg"，先 font_info({url}) 再 text_to_svg({url,text,fontSize,...})；或写进 preprocess.text
+- 内置 10 族 OFL 字体（Noto Sans SC/Inter/JetBrains Mono/Lato/Literata/Merriweather/Montserrat/Open Sans/Source Sans 3/Source Serif 4）：spec 里 fontFamily 命中时按需加载同源 TTF 给 Satori（Noto Sans SC 始终可用）
+- 目录里其余字体：usage="text_to_svg"，先 font_info({url}) 再 text_to_svg({url,text,fontSize,...})；或写进 preprocess.text
 - 无直链条目只给官方来源页/cssUrl（不编造 404 链接）；中文 WOFF2 较大（1.5–2.7MB），按需加载并缓存
 
 图标库（六族同源 SVG，不是 react-icons 运行时）：

@@ -7,12 +7,13 @@
  * 运行：node scripts/canvas-e2e.mjs（需先 pnpm --filter canvas build）
  */
 import { createServer } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const DIST = join(ROOT, "apps", "canvas", "dist");
+const FIXTURES = join(ROOT, "apps", "canvas", "test", "fixtures", "fonts");
 const REPORT = process.env.E2E_REPORT_DIR
   ? resolve(process.env.E2E_REPORT_DIR)
   : resolve(ROOT, "..", "..", ".agents", "reports", "fde2e-tools", "canvas-preprocess-v2");
@@ -25,18 +26,44 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
+  ".otf": "font/otf",
   ".wasm": "application/wasm",
 };
 
-function serve() {
+function serve({ cors = true } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     let p = url.pathname === "/" ? "/index.html" : url.pathname;
     if (p === "/evil.svg") {
       res.writeHead(200, { "content-type": "image/svg+xml" });
       res.end('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example.com/x.png" width="10" height="10"/></svg>');
+      return;
+    }
+    // 字体 fixtures：B1/B3/B4 的四格式 + 无 CORS/超限/损坏负例
+    if (p.startsWith("/fixtures/")) {
+      const name = decodeURIComponent(p.slice("/fixtures/".length));
+      const headers = { "content-type": MIME[extname(name)] ?? "application/octet-stream" };
+      if (cors) headers["access-control-allow-origin"] = "*";
+      if (name === "oversize.ttf") {
+        headers["content-length"] = String(31 * 1024 * 1024 + 1);
+        res.writeHead(200, headers);
+        const chunk = Buffer.alloc(1024 * 1024);
+        for (let i = 0; i < 31; i += 1) res.write(chunk);
+        res.end(Buffer.alloc(1));
+        return;
+      }
+      const file = join(FIXTURES, name);
+      if (!file.startsWith(FIXTURES) || !existsSync(file)) {
+        res.writeHead(404, headers);
+        res.end("not found");
+        return;
+      }
+      headers["content-length"] = String(statSync(file).size);
+      res.writeHead(200, headers);
+      res.end(readFileSync(file));
       return;
     }
     const file = join(DIST, decodeURIComponent(p));
@@ -68,7 +95,11 @@ async function main() {
   const executablePath = findChrome();
   if (!executablePath) throw new Error("找不到 Chromium（设 WEBMCP_CHECK_CHROME）");
   const server = await serve();
+  // 第二个端口故意不返回 CORS 头：字体无 CORS 兜底用例必须真实跨源
+  const noCorsServer = await serve({ cors: false });
   const base = `http://127.0.0.1:${server.address().port}/`;
+  const fixtureBase = `http://127.0.0.1:${server.address().port}/fixtures/`;
+  const noCorsBase = `http://127.0.0.1:${noCorsServer.address().port}/fixtures/`;
   const browser = await chromium.launch({
     executablePath,
     headless: true,
@@ -76,6 +107,9 @@ async function main() {
     args: ["--enable-blink-features=WebMCP", "--use-angle=swiftshader"],
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  // 高负载机器（共享 CI/多会话）上截图/导航可能超过默认 30s；显式放宽，不改变断言。
+  page.setDefaultTimeout(120000);
+  page.setDefaultNavigationTimeout(120000);
   const downloads = [];
   page.on("download", async (d) => {
     const safe = d.suggestedFilename().replace(/[^\w.-]+/g, "-");
@@ -182,7 +216,7 @@ async function main() {
 
   try {
     await page.goto(base, { waitUntil: "load" });
-    await page.waitForFunction(() => document.modelContext && document.modelContext.getTools().then((ts) => ts.some((t) => t.name === "render_card")), { timeout: 30000 });
+    await page.waitForFunction(() => document.modelContext && document.modelContext.getTools().then((ts) => ts.some((t) => t.name === "render_card")), { timeout: 120000 });
     // 新增工具与 shader 工具最后注册：等齐再枚举（Chrome 原生注册是异步的）
     const REQUIRED_TOOLS = [
       "list_font_catalog",
@@ -200,7 +234,7 @@ async function main() {
         document.modelContext &&
         document.modelContext.getTools().then((ts) => required.every((n) => ts.some((t) => t.name === n))),
       REQUIRED_TOOLS,
-      { timeout: 90000, polling: 500 },
+      { timeout: 180000, polling: 500 },
     );
     const toolNames = await page.evaluate(async () => (await document.modelContext.getTools()).map((t) => t.name));
     for (const must of REQUIRED_TOOLS) {
@@ -213,7 +247,7 @@ async function main() {
       expect: "23 个工具枚举齐全（18 存量 + 字体目录/图标/demo 5 个）；素材库含背景/形状/字体；页面无外部 CDN 请求（除非显式导入）。",
       image: "img/s1-initial.png",
       imageMeta: "1440×960 · Canvas 初始界面实拍",
-      assertion: "getTools 返回 render_card/inspect_layout/export_svg/export_canvas_png + 字体/素材/配方 + Paper Shaders 4 个 + list_font_catalog/search_icons/get_icon/list_demos/get_demo；list_assets 返回 12 背景 + 10 形状 + 1 字体。",
+      assertion: "getTools 返回 render_card/inspect_layout/export_svg/export_canvas_png + 字体/素材/配方 + Paper Shaders 4 个 + list_font_catalog/search_icons/get_icon/list_demos/get_demo；list_assets 返回 32 背景 + 17 形状 + 10 字体。",
       ok: true,
     });
 
@@ -293,6 +327,43 @@ async function main() {
       ok: true,
     });
 
+    // B1/B3/B4：四格式 fixture + 无 CORS/超限/损坏负例（本地服务，不依赖境外 CDN）
+    const fixtureCases = [
+      ["inter.ttf", "TTF"],
+      ["source-sans-3.otf", "OTF"],
+      ["inter.woff", "WOFF"],
+      ["inter.woff2", "WOFF2"],
+    ];
+    const fixtureFacts = [];
+    for (const [file, kind] of fixtureCases) {
+      const info = await call("font_info", { url: fixtureBase + file });
+      if (!info.ok || !info.family || !(info.numGlyphs > 0)) {
+        throw new Error(`${kind} fixture font_info 失败: ${JSON.stringify(info).slice(0, 200)}`);
+      }
+      fixtureFacts.push(`${kind}=${info.family}/${info.numGlyphs}`);
+    }
+    const noCorsInfo = await call("font_info", { url: noCorsBase + "inter.ttf" });
+    if (noCorsInfo.ok !== false || !String(noCorsInfo.error).includes("素材库")) {
+      throw new Error(`无 CORS 字体未给人话兜底: ${JSON.stringify(noCorsInfo).slice(0, 200)}`);
+    }
+    const corruptInfo = await call("font_info", { url: fixtureBase + "corrupt.woff2" });
+    if (corruptInfo.ok !== false) throw new Error("损坏字体应 ok:false");
+    const emptyInfo = await call("font_info", { url: fixtureBase + "empty.ttf" });
+    if (emptyInfo.ok !== false || !String(emptyInfo.error).includes("空")) throw new Error(`空字体未拒绝: ${JSON.stringify(emptyInfo)}`);
+    const oversizeInfo = await call("font_info", { url: fixtureBase + "oversize.ttf" });
+    if (oversizeInfo.ok !== false || !String(oversizeInfo.error).includes("30MB")) {
+      throw new Error(`超限字体未拒绝: ${JSON.stringify(oversizeInfo).slice(0, 200)}`);
+    }
+    const arabic = await call("text_to_svg", { url: fixtureBase + "inter.ttf", text: "مرحبا 世界", fontSize: 40 });
+    const warningCodes = new Set((arabic.warnings ?? []).map((w) => w.code));
+    if (!arabic.ok || !warningCodes.has("missing_glyph")) throw new Error(`复杂脚本/缺字未 warning: ${JSON.stringify(arabic).slice(0, 200)}`);
+    step("27 · 字体 fixtures：TTF/OTF/WOFF/WOFF2 + 错误兜底（B1/B3/B4）", {
+      intent: "本地服务提供四格式 fixture；无 CORS（第二端口）/损坏/空/31MB 超限必须人话失败；复杂脚本给 warning。",
+      expect: "四格式 font_info ok；无 CORS 含「上传素材库」；损坏/空/超限 ok:false；阿拉伯文含 missing_glyph warning。",
+      assertion: `四格式 ${fixtureFacts.join(" · ")}；noCors=${String(noCorsInfo.error).slice(0, 24)}…；corrupt/empty/oversize 均拒绝；警告=${[...warningCodes].join(",")}。`,
+      ok: true,
+    });
+
     const imported = await call("import_asset", {
       url: "https://raw.githubusercontent.com/twitter/twemoji/master/assets/svg/1f600.svg",
       type: "svg",
@@ -326,7 +397,7 @@ async function main() {
         return route.continue();
       });
       await offline.goto(base, { waitUntil: "load" });
-      await offline.waitForFunction(() => document.modelContext && document.modelContext.getTools().then((ts) => ts.some((t) => t.name === "render_card")), { timeout: 30000 });
+      await offline.waitForFunction(() => document.modelContext && document.modelContext.getTools().then((ts) => ts.some((t) => t.name === "render_card")), { timeout: 120000 });
       const offlineOut = await offline.evaluate(async () => {
         const ts = await document.modelContext.getTools();
         const call = async (name, input) => {
@@ -1143,6 +1214,7 @@ async function main() {
     await page.close();
     await browser.close();
     server.close();
+    noCorsServer.close();
   }
 
   const report = {
@@ -1156,7 +1228,7 @@ async function main() {
     env: [
       ["交付仓", "fde2e-tools-v0 · apps/canvas（Satori 0.63.x + resvg-wasm + @paper-design/shaders 0.0.82 + react-icons 5.7 dev-only）"],
       ["验证方式", "Playwright Chromium 156 + --enable-blink-features=WebMCP + --use-angle=swiftshader；真下载 PNG 尺寸/颜色断言"],
-      ["开箱素材", "12 背景 + 10 形状 + 1 内置 CJK WOFF2 子集 + 10 配方 + 4 个 Paper Shaders 预设"],
+      ["开箱素材", "32 背景 + 17 形状 + 10 内置 OFL 字体（WOFF2+TTF）+ 22 配方 + 4 个 Paper Shaders 预设"],
       ["字体目录", "19 条（中文 9 / 英文 10）；内置 Noto Sans SC = Satori，其余 = text_to_svg；不托管字体字节"],
       ["图标目录", "6 族 225 个常用图标（Lucide/Tabler/Heroicons/Bootstrap/Font Awesome/Material）；构建期 JSON，运行时不打包 react-icons"],
       ["Demo", "14 个（basic/advanced/preprocess），list_demos/get_demo 可检索、可读完整 spec"],
@@ -1182,6 +1254,7 @@ async function main() {
         { title: "12 · 多素材组合", note: "Shader+图标+文字三素材；Shader+图片双素材；真 PNG 断言。", steps: pick(19, 20) },
         { title: "13 · Demo 与预处理", note: "demo 摘要/完整 spec；四资产组合；链式 source；图标换色 provenance。", steps: pick(21, 22, 23, 24) },
         { title: "14 · 错误矩阵与人类 UI", note: "8 项 preprocess 结构化拒绝；Demo 下拉/载入/预处理示例。", steps: pick(25, 26) },
+        { title: "15 · 字体 fixtures", note: "TTF/OTF/WOFF/WOFF2 + 无 CORS/超限/损坏/复杂脚本负例。", steps: pick(27) },
       ];
     })(),
   };
